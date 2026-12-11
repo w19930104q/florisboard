@@ -94,6 +94,61 @@ class ImeWindowControllerActionsTest : FunSpec({
         }
     }
 
+    test("toggleCompactLayout() keeps the fixed window total height stable") {
+        checkAll(Arb.rootInsets()) { rootInsets ->
+            assume(rootInsets.boundsDp.height > 0.dp)
+            val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)
+            val windowController = ImeWindowController(prefs, backgroundScope)
+            val config = ImeWindowConfig(mode = ImeWindowMode.FIXED)
+
+            windowController.activeWindowSpec.test {
+                skipItems(1)
+                windowController.updateRootInsets(rootInsets)
+                windowController.updateWindowConfig { config }
+                skipItems(1)
+                val normalSpec = awaitItem().shouldBeFixedNormal()
+
+                windowController.actions.toggleCompactLayout()
+                val compactSpec = awaitItem().shouldBeFixedCompact()
+                windowController.actions.toggleCompactLayout()
+                val restoredSpec = awaitItem().shouldBeFixedNormal()
+                repeat(25) {
+                    windowController.actions.toggleCompactLayout()
+                    awaitItem().shouldBeFixedCompact()
+                    windowController.actions.toggleCompactLayout()
+                    awaitItem().shouldBeFixedNormal()
+                }
+
+                assertSoftly {
+                    val normalHeight = normalSpec.props.keyboardHeight + normalSpec.props.paddingBottom
+                    val compactHeight = compactSpec.props.keyboardHeight + compactSpec.props.paddingBottom
+                    val restoredHeight = restoredSpec.props.keyboardHeight + restoredSpec.props.paddingBottom
+                    compactHeight.shouldBe(normalHeight plusOrMinus tolerance)
+                    restoredHeight.shouldBe(normalHeight plusOrMinus tolerance)
+                }
+            }
+        }
+    }
+
+    test("fixed window reports the target top inset independently of animation progress") {
+        checkAll(Arb.rootInsets()) { rootInsets ->
+            assume(rootInsets.boundsDp.height > 0.dp)
+            val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)
+            val windowController = ImeWindowController(prefs, backgroundScope)
+
+            windowController.activeWindowSpec.test {
+                skipItems(1)
+                windowController.updateRootInsets(rootInsets)
+                val spec = awaitItem().shouldBeFixedNormal()
+                val density = rootInsets.boundsPx.height.toFloat() / rootInsets.boundsDp.height.value
+                val expectedTop = rootInsets.boundsPx.bottom -
+                    ((spec.props.keyboardHeight + spec.props.paddingBottom).value * density).toInt()
+
+                windowController.fixedWindowTopPx(density) shouldBe expectedTop
+            }
+        }
+    }
+
     test("compactLayoutToLeft()") {
         checkAll(Arb.rootInsets()) { rootInsets ->
             val prefs by jetprefDataStoreOf(FlorisPreferenceModel::class)

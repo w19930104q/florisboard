@@ -28,6 +28,7 @@ import dev.patrickgold.florisboard.ime.ImeUiMode
 import dev.patrickgold.florisboard.ime.clipboard.ClipboardManager
 import dev.patrickgold.florisboard.ime.clipboard.provider.ClipboardItem
 import dev.patrickgold.florisboard.ime.clipboard.provider.ItemType
+import dev.patrickgold.florisboard.ime.core.SubtypeManager
 import dev.patrickgold.florisboard.ime.editor.FlorisEditorInfo
 import dev.patrickgold.florisboard.ime.editor.ImeOptions
 import dev.patrickgold.florisboard.ime.editor.InputAttributes
@@ -85,6 +86,7 @@ class ImeController(
     val clipboardManager: ClipboardManager, // TODO ClipboardController
     initialState: ImeState = ImeState(),
     val touchModelCache: TouchModelCache = TouchModelCache(),
+    private val subtypeManager: SubtypeManager? = null,
 ) : K3InputMethod<ImeState, ImeEditor, ImeController.UpdateImeStateScope>(
     initialState = initialState,
 ) {
@@ -93,8 +95,11 @@ class ImeController(
     private val breakIterators = BreakIterators()
     private val expectedContentQueue = ExpectedContentQueue()
     private var emitInterceptor = AtomicReference<EmitInterceptor?>(null)
+    private val subtypeKeyboardStateStore = SubtypeKeyboardStateStore(FnKeyArrangement.Default)
+    private var activeSubtypeId = subtypeManager?.activeSubtype?.id
+    private var hasRestoredInitialSubtypeState = false
 
-    val activeTouchModelOptions = combine<Any, TouchModelOptions>(
+    private val baseTouchModelOptions = combine<Any, TouchModelOptions>(
         prefs.keyboard.numberRow.asFlow(),
         prefs.keyboard.fnKeyEnabled.asFlow(),
         prefs.keyboard.fnKeyArrangement.asFlow(),
@@ -114,6 +119,17 @@ class ImeController(
             flickKeyHintEnabled = values[6] as Boolean,
             flickKeyHintPlacement = values[7] as FlickKeyHintPlacement,
         )
+    }
+
+    private val activeFnKeyArrangement = MutableStateFlow(
+        activeSubtypeId?.let { subtypeKeyboardStateStore.fnKeyArrangement(it) } ?: FnKeyArrangement.Default,
+    )
+
+    val activeTouchModelOptions = combine(
+        baseTouchModelOptions,
+        activeFnKeyArrangement,
+    ) { options, fnKeyArrangement ->
+        options.copy(fnKeyArrangement = fnKeyArrangement)
     }.stateIn(scope, SharingStarted.Eagerly, TouchModelOptions.Default)
 
     // TODO check if we can implement this differently
@@ -131,6 +147,38 @@ class ImeController(
                     flags = state.flags
                         .withDebugShowDragAndDropHelpers(showDragAndDropHelpers),
                 )
+            }
+        }
+
+        scope.launch {
+            subtypeManager?.activeSubtypeFlow?.collect { subtype ->
+                if (!hasRestoredInitialSubtypeState) {
+                    subtypeKeyboardStateStore.updateFnKeyArrangement(
+                        subtype.id,
+                        prefs.keyboard.fnKeyArrangement.get(),
+                    )
+                    activeFnKeyArrangement.value = subtypeKeyboardStateStore.fnKeyArrangement(subtype.id)
+                    activeSubtypeId = subtype.id
+                    hasRestoredInitialSubtypeState = true
+                    return@collect
+                }
+                val previousSubtypeId = activeSubtypeId
+                if (previousSubtypeId != null && previousSubtypeId != subtype.id) {
+                    updateState {
+                        subtypeKeyboardStateStore.save(previousSubtypeId, state)
+                    }
+                }
+                updateState {
+                    state = subtypeKeyboardStateStore.restore(
+                        subtypeId = subtype.id,
+                        state = state,
+                        availableLayerIds = state.model.layersByForm.touch
+                            .flatMap { it.layers.map { layer -> layer.id } }
+                            .toSet(),
+                    )
+                }
+                activeFnKeyArrangement.value = subtypeKeyboardStateStore.fnKeyArrangement(subtype.id)
+                activeSubtypeId = subtype.id
             }
         }
 
@@ -180,6 +228,15 @@ class ImeController(
     }
 
     fun snapshotState(): ImeState = activeState.value
+
+    suspend fun updateActiveFnKeyArrangement(fnKeyArrangement: FnKeyArrangement) {
+        val subtypeId = activeSubtypeId ?: return
+        subtypeKeyboardStateStore.updateFnKeyArrangement(subtypeId, fnKeyArrangement)
+        activeFnKeyArrangement.value = fnKeyArrangement
+        updateState {
+            state = state.copy(fnKeyArrangement = fnKeyArrangement)
+        }
+    }
 
     // TODO evaluate if we can move to a clean coroutine-based approach in FlorisBoard
     //  for now this helper can be used to update the state from non-suspending contexts
@@ -245,22 +302,34 @@ class ImeController(
                 textAfter = info.getInitialTextAfterCursor(20)?.toString() ?: "",
             )
 
+            val subtypeId = activeSubtypeId
+            val savedKeyboardState = subtypeId?.let { subtypeKeyboardStateStore.get(it) }
+            val savedTouchLayerId = subtypeId?.let {
+                subtypeKeyboardStateStore.touchLayerId(it)
+            } ?: state.touchLayerId
+            val savedInputShiftState = subtypeId?.let {
+                subtypeKeyboardStateStore.inputShiftState(it)
+            } ?: state.flags.inputShiftState
+            val savedImeUiMode = subtypeId?.let {
+                subtypeKeyboardStateStore.imeUiMode(it)
+            } ?: state.flags.imeUiMode
             val rememberCapsLockState = prefs.typing.rememberCapsLockState.get() &&
-                state.flags.inputShiftState == InputShiftState.CAPS_LOCK
+                savedInputShiftState == InputShiftState.CAPS_LOCK
 
             state = state.copy(
                 editor = ImeEditor(ic, info),
                 touchLayerId = when {
                     rememberCapsLockState && newTouchLayerId.isTextLayer() -> ImeLayerIds.Caps
+                    newTouchLayerId.isTextLayer() && savedTouchLayerId.isTextLayer() -> savedTouchLayerId
                     else -> newTouchLayerId
                 },
                 flags = state.flags
                     .withKeyVariation(keyVariation)
                     .withImeUiMode(
-                        if (state.flags.imeUiMode != ImeUiMode.CLIPBOARD || prefs.clipboard.historyHideOnNextTextField.get()) {
+                        if (savedImeUiMode != ImeUiMode.CLIPBOARD || prefs.clipboard.historyHideOnNextTextField.get()) {
                             ImeUiMode.TEXT
                         } else {
-                            state.flags.imeUiMode
+                            savedImeUiMode
                         }
                     )
                     .withActionsOverflowVisible(false)
@@ -268,8 +337,16 @@ class ImeController(
                     .withInputShiftState(
                         when {
                             rememberCapsLockState -> InputShiftState.CAPS_LOCK
+                            newTouchLayerId.isTextLayer() -> savedInputShiftState
                             else -> InputShiftState.UNSHIFTED
                         }
+                    )
+                    .withKanaKata(savedKeyboardState?.flags?.isKanaKata ?: state.flags.isKanaKata)
+                    .withCharHalfWidth(
+                        savedKeyboardState?.flags?.isCharHalfWidth ?: state.flags.isCharHalfWidth,
+                    )
+                    .withKanaSmall(
+                        savedKeyboardState?.flags?.isKanaSmall ?: state.flags.isKanaSmall,
                     )
                     .withComposingEnabled(
                         when (newTouchLayerId) {
@@ -402,8 +479,8 @@ class ImeController(
                 ImeActions.SwitchToPrevInputMethod -> FlorisImeService.switchToPrevInputMethod()
                 ImeActions.SwitchToNextInputMethod -> FlorisImeService.switchToNextInputMethod()
                 ImeActions.ShowSubtypePicker -> {} // TODO
-                ImeActions.SwitchToPrevSubtype -> {} // TODO
-                ImeActions.SwitchToNextSubtype -> {} // TODO
+                ImeActions.SwitchToPrevSubtype -> subtypeManager?.switchToPrevSubtype()
+                ImeActions.SwitchToNextSubtype -> subtypeManager?.switchToNextSubtype()
                 ImeActions.ToggleActionsEditor -> {
                     state = state.copy(
                         flags = state.flags

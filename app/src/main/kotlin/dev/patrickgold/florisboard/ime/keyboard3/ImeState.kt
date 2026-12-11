@@ -16,6 +16,7 @@
 
 package dev.patrickgold.florisboard.ime.keyboard3
 
+import dev.patrickgold.florisboard.ime.keyboard3.touch.FnKeyArrangement
 import org.k3lp.model.K3Model
 import org.k3lp.model.layer.K3LayerId
 import org.k3lp.runtime.K3Content
@@ -28,6 +29,7 @@ class ImeState(
     touchLayerId: K3LayerId = ImeLayerIds.Base,
     val effRowCount: Int = 4,
     val flags: ImeStateFlags = ImeStateFlags(),
+    val fnKeyArrangement: FnKeyArrangement? = null,
 ) : K3InputMethodState<ImeState, ImeEditor>(
     model, editor, content, touchLayerId,
 ) {
@@ -36,7 +38,15 @@ class ImeState(
         editor: ImeEditor,
         content: K3Content,
         touchLayerId: K3LayerId,
-    ) = ImeState(model, editor, content, touchLayerId, this.effRowCount, this.flags)
+    ) = ImeState(
+        model = model,
+        editor = editor,
+        content = content,
+        touchLayerId = touchLayerId,
+        effRowCount = this.effRowCount,
+        flags = this.flags,
+        fnKeyArrangement = this.fnKeyArrangement,
+    )
 
     fun copy(
         model: K3Model = this.model,
@@ -45,5 +55,6 @@ class ImeState(
         touchLayerId: K3LayerId = this.touchLayerId,
         effRowCount: Int = this.effRowCount,
         flags: ImeStateFlags = this.flags,
-    ) = ImeState(model, editor, content, touchLayerId, effRowCount, flags)
+        fnKeyArrangement: FnKeyArrangement? = this.fnKeyArrangement,
+    ) = ImeState(model, editor, content, touchLayerId, effRowCount, flags, fnKeyArrangement)
 }

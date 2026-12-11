@@ -18,6 +18,7 @@ package dev.patrickgold.florisboard.ime.window
 
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
@@ -160,6 +161,14 @@ class ImeWindowController(
         activeWindowInsets.value = newInsets
     }
 
+    fun fixedWindowTopPx(density: Float): Int? {
+        val rootBounds = activeRootInsets.value.boundsPx
+        val spec = activeWindowSpec.value as? ImeWindowSpec.Fixed ?: return null
+        val totalHeightDp = spec.props.keyboardHeight + spec.props.paddingBottom
+        return (rootBounds.bottom - totalHeightDp.value * density).toInt()
+            .coerceIn(rootBounds.top, rootBounds.bottom)
+    }
+
     /**
      * Updates the window config in the preferences. It will only update the window config for the type guess of
      * the active root insets, and will keep other window configs intact.
@@ -204,6 +213,7 @@ class ImeWindowController(
     fun onComputeInsets(
         outInsets: InputMethodService.Insets,
         isFullscreenInputRequired: Boolean,
+        density: Float,
     ) {
         val rootInsets = activeRootInsets.value
         val windowInsets = activeWindowInsets.value ?: return
@@ -211,11 +221,14 @@ class ImeWindowController(
         val windowBounds = windowInsets.boundsPx
         val windowSpec = activeWindowSpec.value
         val editorState = editor.state.value
+        val fixedWindowTop = (windowSpec as? ImeWindowSpec.Fixed)?.let {
+            fixedWindowTopPx(density)
+        }
 
         when (windowSpec) {
             is ImeWindowSpec.Fixed -> {
-                outInsets.contentTopInsets = windowBounds.top
-                outInsets.visibleTopInsets = windowBounds.top
+                outInsets.contentTopInsets = fixedWindowTop ?: windowBounds.top
+                outInsets.visibleTopInsets = fixedWindowTop ?: windowBounds.top
             }
             is ImeWindowSpec.Floating -> {
                 outInsets.contentTopInsets = rootBounds.bottom
@@ -234,7 +247,7 @@ class ImeWindowController(
             else -> {
                 outInsets.touchableRegion.set(
                     windowBounds.left,
-                    windowBounds.top,
+                    fixedWindowTop ?: windowBounds.top,
                     windowBounds.right,
                     windowBounds.bottom,
                 )
@@ -306,11 +319,45 @@ class ImeWindowController(
             updateWindowConfig { config ->
                 when (config.mode) {
                     ImeWindowMode.FIXED -> {
+                        val rootInsets = activeRootInsets.value
+                        val currentSpec = activeWindowSpec.value as? ImeWindowSpec.Fixed
                         val newFixedMode = when (config.fixedMode) {
                             ImeWindowMode.Fixed.COMPACT -> ImeWindowMode.Fixed.NORMAL
                             else -> ImeWindowMode.Fixed.COMPACT
                         }
-                        config.copy(fixedMode = newFixedMode)
+                        val targetConstraints = ImeWindowConstraints.of(rootInsets, newFixedMode)
+                        val targetProps = currentSpec?.props?.let { currentProps ->
+                            val totalHeight = currentProps.keyboardHeight + currentProps.paddingBottom
+                            val targetKeyboardHeight = when (newFixedMode) {
+                                ImeWindowMode.Fixed.COMPACT -> {
+                                    val sourceConstraints = currentSpec.constraints
+                                    totalHeight * (
+                                        targetConstraints.defKeyboardHeight /
+                                            sourceConstraints.defKeyboardHeight
+                                        )
+                                }
+                                else -> totalHeight
+                            }.coerceIn(
+                                targetConstraints.minKeyboardHeight,
+                                targetConstraints.maxKeyboardHeight,
+                            )
+                            val targetPaddingBottom = (totalHeight - targetKeyboardHeight)
+                                .coerceIn(
+                                    0.dp,
+                                    targetConstraints.maxKeyboardHeight - targetKeyboardHeight,
+                                )
+                            val targetDefaultProps = targetConstraints.defaultProps
+                            ImeWindowProps.Fixed(
+                                keyboardHeight = targetKeyboardHeight,
+                                paddingLeft = targetDefaultProps.paddingLeft,
+                                paddingRight = targetDefaultProps.paddingRight,
+                                paddingBottom = targetPaddingBottom,
+                            ).constrained(targetConstraints)
+                        } ?: targetConstraints.defaultProps
+                        config.copy(
+                            fixedMode = newFixedMode,
+                            fixedProps = config.fixedProps.plus(newFixedMode to targetProps),
+                        )
                     }
                     ImeWindowMode.FLOATING -> {
                         config.copy(

@@ -106,7 +106,11 @@ class FlorisApplication : Application() {
 
             storageController = AndroidStorageController(this)
             extensionController = ExtensionController(storageController)
-            imeController = ImeController(storageController, clipboardManager.value)
+            imeController = ImeController(
+                storageController,
+                clipboardManager.value,
+                subtypeManager = subtypeManager.value,
+            )
             themeController = ThemeController(
                 storageController,
                 extensionController,

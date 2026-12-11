@@ -16,7 +16,10 @@
 
 package dev.patrickgold.florisboard.ime.window
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +35,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -147,6 +150,19 @@ fun BoxScope.ImeWindow() {
 
     val windowSpec by windowController.activeWindowSpec.collectAsState()
     val windowConfig by windowController.activeWindowConfig.collectAsState()
+    val targetWindowHeight = when (val spec = windowSpec) {
+        is ImeWindowSpec.Fixed -> spec.props.keyboardHeight + spec.props.paddingBottom
+        is ImeWindowSpec.Floating -> spec.props.keyboardHeight
+    }
+    val animatedWindowHeightState = animateDpAsState(
+        targetValue = targetWindowHeight,
+        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        label = "imeWindowHeight",
+    )
+    val animatedWindowHeight = when (windowSpec) {
+        is ImeWindowSpec.Fixed -> animatedWindowHeightState.value
+        is ImeWindowSpec.Floating -> targetWindowHeight
+    }
 
     val attributes = remember(windowConfig.mode) {
         mapOf(
@@ -170,7 +186,8 @@ fun BoxScope.ImeWindow() {
                     .offset(props.offsetLeft, -props.offsetBottom)
                     .width(props.keyboardWidth)
             }
-            .wrapContentHeight()
+            .height(animatedWindowHeight)
+            .clipToBounds()
             .onGloballyPositioned { coords ->
                 val boundsPx = coords.boundsInRoot().roundToIntRect()
                 val newInsets = with(density) { ImeInsets.Window.of(boundsPx) }
@@ -178,6 +195,7 @@ fun BoxScope.ImeWindow() {
             },
         supportsBackgroundImage = true,
         allowClip = false,
+        contentAlignment = Alignment.BottomCenter,
     ) {
         OneHandedPanel()
         ProvideKeyboardRowBaseHeight {

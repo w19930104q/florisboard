@@ -86,11 +86,11 @@ fun FnKeyScreen() {
     val model by remember { derivedStateOf { imeState.model } }
 
     val fnKeyEnabled by prefs.keyboard.fnKeyEnabled.collectAsState()
-    val fnKeyArrangement by prefs.keyboard.fnKeyArrangement.collectAsState()
+    val defaultFnKeyArrangement = TouchModelOptions.Default.fnKeyArrangement
+    val fnKeyArrangement = imeState.fnKeyArrangement ?: defaultFnKeyArrangement
     val resetBtnEnabled by remember {
-        val def = TouchModelOptions.Default
         derivedStateOf {
-            fnKeyEnabled && fnKeyArrangement != def.fnKeyArrangement
+            fnKeyEnabled && fnKeyArrangement != defaultFnKeyArrangement
         }
     }
     var resetRequested by remember { mutableStateOf(false) }
@@ -142,7 +142,7 @@ fun FnKeyScreen() {
                             val newArrangement = fnKeyArrangement.copy(
                                 simpleAction = newAction,
                             )
-                            prefs.keyboard.fnKeyArrangement.set(newArrangement)
+                            imeController.updateActiveFnKeyArrangement(newArrangement)
                             showSimpleActionEditor = false
                         }
                     },
@@ -177,7 +177,7 @@ fun FnKeyScreen() {
                                                     add(index - 1, action)
                                                 },
                                             )
-                                            prefs.keyboard.fnKeyArrangement.set(newArrangement)
+                                            imeController.updateActiveFnKeyArrangement(newArrangement)
                                         }
                                     },
                                     icon = Icons.Default.KeyboardArrowUp,
@@ -195,7 +195,7 @@ fun FnKeyScreen() {
                                                     add(index + 1, action)
                                                 },
                                             )
-                                            prefs.keyboard.fnKeyArrangement.set(newArrangement)
+                                            imeController.updateActiveFnKeyArrangement(newArrangement)
                                         }
                                     },
                                     icon = Icons.Default.KeyboardArrowDown,
@@ -227,7 +227,7 @@ fun FnKeyScreen() {
                                     add(newAction)
                                 }
                             )
-                            prefs.keyboard.fnKeyArrangement.set(newArrangement)
+                            imeController.updateActiveFnKeyArrangement(newArrangement)
                             showAddActionDialog = false
                         }
                     },
@@ -250,7 +250,7 @@ fun FnKeyScreen() {
                                     }
                                 }
                             )
-                            prefs.keyboard.fnKeyArrangement.set(newArrangement)
+                            imeController.updateActiveFnKeyArrangement(newArrangement)
                             showEditActionDialog = null
                         }
                     },
@@ -265,7 +265,7 @@ fun FnKeyScreen() {
                                     }
                                 }
                             )
-                            prefs.keyboard.fnKeyArrangement.set(newArrangement)
+                            imeController.updateActiveFnKeyArrangement(newArrangement)
                             showEditActionDialog = null
                         }
                     },
@@ -285,7 +285,7 @@ fun FnKeyScreen() {
                     onConfirm = {
                         scope.launch {
                             prefs.keyboard.fnKeyEnabled.reset()
-                            prefs.keyboard.fnKeyArrangement.reset()
+                            imeController.updateActiveFnKeyArrangement(defaultFnKeyArrangement)
                             resetRequested = false
                         }
                     },

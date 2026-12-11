@@ -502,7 +502,11 @@ class FlorisImeService : LifecycleInputMethodService() {
     override fun onComputeInsets(outInsets: Insets?) {
         if (outInsets == null) return
         val imeState = imeController.snapshotState()
-        windowController.onComputeInsets(outInsets, imeState.isFullscreenInputRequired())
+        windowController.onComputeInsets(
+            outInsets = outInsets,
+            isFullscreenInputRequired = imeState.isFullscreenInputRequired(),
+            density = resources.displayMetrics.density,
+        )
     }
 
     override fun getTextForImeAction(imeOptions: Int): String? {

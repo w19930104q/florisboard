@@ -19,6 +19,7 @@ package dev.patrickgold.florisboard.ime.keyboard3.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,9 +99,10 @@ fun ImeKeyboardBox(
         mutableStateOf(imeController.touchModelCache.getFor(model, touchModelOptions) ?: TouchModel.Empty)
     }
     LaunchedEffect(model, touchModelOptions) {
-        activeTouchModel = withContext(Dispatchers.Default) {
+        val computedTouchModel = withContext(Dispatchers.Default) {
             imeController.touchModelCache.getOrComputeFor(model, touchModelOptions)
         }
+        activeTouchModel = computedTouchModel
     }
 
     val spaceBarMode by prefs.keyboard.spaceBarMode.collectAsState()
@@ -123,6 +125,8 @@ fun ImeKeyboardBox(
     val devtoolsEnabled by prefs.devtools.enabled.collectAsState()
     val debugShowTouchBoundaries by prefs.devtools.showKeyTouchBoundaries.collectAsState()
 
+    val keyboardRowHeightDp = FlorisImeSizing.keyboardRowBaseHeight
+
     BoxWithConstraints {
         val deviceWidthMm = remember(constraints.maxWidth) {
             with(density) { constraints.maxWidth.toDp().toMm().toInt() }
@@ -130,6 +134,7 @@ fun ImeKeyboardBox(
         val activeTouchKeyboard = remember(activeTouchModel, deviceWidthMm) {
             activeTouchModel.selectKeyboard(deviceWidthMm)
         }
+        val keyboardHeightDp = keyboardRowHeightDp * activeTouchKeyboard.rowCount
         // TODO this launched effect is a hack, there must be a better way
         LaunchedEffect(activeTouchKeyboard) {
             imeController.updateState {
@@ -153,21 +158,11 @@ fun ImeKeyboardBox(
         val trackedPeekPointer by pointerTracker.trackedPeekPointer.collectAsState()
         val trackedMultiTapSeq by pointerTracker.trackedMultiTapSeq.collectAsState()
 
-        val keyboardRowHeightDp = FlorisImeSizing.keyboardRowBaseHeight
         val peekLineWidthPx = with(density) { 8.dp.toPx() }
 
         Box(
             modifier = modifier
-                .layout { measurable, constraints ->
-                    val effConstraints = Constraints.fixed(
-                        width = constraints.maxWidth,
-                        height = with(density) {
-                            (keyboardRowHeightDp * activeTouchKeyboard.rowCount).roundToPx()
-                        },
-                    )
-                    val placeable = measurable.measure(effConstraints)
-                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-                }
+                .height(keyboardHeightDp)
                 .trackPointerInput(pointerTracker, model)
                 .drawWithContent {
                     drawContent()
