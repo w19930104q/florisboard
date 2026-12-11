@@ -350,6 +350,7 @@ class FlorisImeService : LifecycleInputMethodService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        imeController.flushSessionSnapshot()
         unregisterReceiver(wallpaperChangeReceiver)
         FlorisImeServiceReference = WeakReference(null)
     }
@@ -367,6 +368,7 @@ class FlorisImeService : LifecycleInputMethodService() {
         currentInputConnection?.requestCursorUpdates(ImeEditor.CURSOR_UPDATES)
         val ic = WeakReference(currentInputConnection)
         val editorInfo = FlorisEditorInfo.wrap(info)
+        subtypeManager.restoreSessionSubtype(imeController.sessionCoordinator?.restoredSnapshot)
         imeController.updateStateBlocking {
             handleStartInputView(ic, editorInfo)
         }
@@ -400,6 +402,7 @@ class FlorisImeService : LifecycleInputMethodService() {
         imeController.updateStateBlocking {
             handleFinishInputView()
         }
+        imeController.flushSessionSnapshot()
     }
 
     override fun onFinishInput() {
@@ -429,9 +432,17 @@ class FlorisImeService : LifecycleInputMethodService() {
                         .withActionsOverflowVisible(false),
                 )
             }
+            imeController.flushSessionSnapshot()
         } else {
             flogWarning(LogTopic.IMS_EVENTS) { "Ignoring (is already hidden)" }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // The system may reclaim this process without calling onDestroy. Persist the latest
+        // small session snapshot at memory-pressure boundaries before that can happen.
+        imeController.flushSessionSnapshot()
     }
 
     override fun onEvaluateFullscreenMode(): Boolean {

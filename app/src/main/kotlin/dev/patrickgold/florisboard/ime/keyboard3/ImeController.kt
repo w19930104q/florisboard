@@ -31,6 +31,7 @@ import dev.patrickgold.florisboard.ime.clipboard.provider.ItemType
 import dev.patrickgold.florisboard.ime.editor.FlorisEditorInfo
 import dev.patrickgold.florisboard.ime.editor.ImeOptions
 import dev.patrickgold.florisboard.ime.editor.InputAttributes
+import dev.patrickgold.florisboard.ime.core.Subtype
 import dev.patrickgold.florisboard.ime.io.StorageController
 import dev.patrickgold.florisboard.ime.keyboard.IncognitoMode
 import dev.patrickgold.florisboard.ime.keyboard3.extension.loadFoundationKeyboard
@@ -45,6 +46,10 @@ import dev.patrickgold.florisboard.ime.media.emoji.EmojiSuggestionType
 import dev.patrickgold.florisboard.ime.nlp.BreakIterators
 import dev.patrickgold.florisboard.ime.nlp.ClipboardSuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
+import dev.patrickgold.florisboard.ime.session.KeyboardSessionCoordinator
+import dev.patrickgold.florisboard.ime.session.KeyboardSessionSnapshot
+import dev.patrickgold.florisboard.ime.session.SessionRecoveryPolicy
+import dev.patrickgold.florisboard.ime.session.SessionDraftExtractor
 import dev.patrickgold.florisboard.ime.text.key.KeyVariation
 import dev.patrickgold.florisboard.lib.FlorisLocale
 import dev.patrickgold.florisboard.lib.devtools.flogDebug
@@ -55,6 +60,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.florisboard.lib.kotlin.collectIn
@@ -85,6 +91,8 @@ class ImeController(
     val clipboardManager: ClipboardManager, // TODO ClipboardController
     initialState: ImeState = ImeState(),
     val touchModelCache: TouchModelCache = TouchModelCache(),
+    val sessionCoordinator: KeyboardSessionCoordinator? = null,
+    private val activeSubtypeFlow: StateFlow<Subtype> = MutableStateFlow(Subtype.DEFAULT),
 ) : K3InputMethod<ImeState, ImeEditor, ImeController.UpdateImeStateScope>(
     initialState = initialState,
 ) {
@@ -134,10 +142,43 @@ class ImeController(
             }
         }
 
+        sessionCoordinator?.let { session ->
+            activeState.collectIn(scope) { state ->
+                recordSessionState(session, activeSubtypeFlow.value, state)
+            }
+            activeSubtypeFlow.collectIn(scope) { activeSubtype ->
+                recordSessionState(session, activeSubtype, activeState.value)
+            }
+        }
+
         // TODO proper stateful compilation
         scope.launch {
             loadFoundationKeyboard(this@ImeController, storageController.activeStorage.value)
         }
+    }
+
+    fun flushSessionSnapshot() {
+        val session = sessionCoordinator ?: return
+        // The flow collector may still be queued when a lifecycle callback or the system asks for
+        // a flush. Record the already-published controller state synchronously so the durable file
+        // contains the latest draft and panel-independent keyboard flags at that boundary.
+        recordSessionState(session, activeSubtypeFlow.value, activeState.value)
+        session.flush()
+    }
+
+    private fun recordSessionState(
+        session: KeyboardSessionCoordinator,
+        activeSubtype: Subtype,
+        state: ImeState,
+    ) {
+        session.recordRuntime(
+            activeSubtypeId = activeSubtype.id,
+            activeLanguageTag = activeSubtype.primaryLocale.languageTag(),
+            shiftState = state.flags.inputShiftState.name,
+            touchLayerId = state.touchLayerId.toString(),
+            uiMode = state.flags.imeUiMode.name,
+            draft = SessionDraftExtractor.extract(state),
+        )
     }
 
     fun onHardwareKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -200,6 +241,9 @@ class ImeController(
             ic: WeakReference<InputConnection>,
             info: FlorisEditorInfo,
         ) {
+            val recoveredSession = sessionCoordinator?.consumeRecovery()
+            val recoverCapsLock = recoveredSession?.restoredShiftState == InputShiftState.CAPS_LOCK
+
             val newTouchLayerId: K3LayerId
             val keyVariation: KeyVariation
             when (info.inputAttributes.type) {
@@ -247,27 +291,29 @@ class ImeController(
 
             val rememberCapsLockState = prefs.typing.rememberCapsLockState.get() &&
                 state.flags.inputShiftState == InputShiftState.CAPS_LOCK
+            val preserveCapsLock = rememberCapsLockState || recoverCapsLock
+            val hideClipboardForNewField = prefs.clipboard.historyHideOnNextTextField.get()
+            val restoredUiMode = recoveredSession?.restoredUiMode
+                ?: if (state.flags.imeUiMode == ImeUiMode.CLIPBOARD && hideClipboardForNewField) {
+                    ImeUiMode.TEXT
+                } else {
+                    state.flags.imeUiMode
+                }
 
             state = state.copy(
                 editor = ImeEditor(ic, info),
                 touchLayerId = when {
-                    rememberCapsLockState && newTouchLayerId.isTextLayer() -> ImeLayerIds.Caps
+                    preserveCapsLock && newTouchLayerId.isTextLayer() -> ImeLayerIds.Caps
                     else -> newTouchLayerId
                 },
                 flags = state.flags
                     .withKeyVariation(keyVariation)
-                    .withImeUiMode(
-                        if (state.flags.imeUiMode != ImeUiMode.CLIPBOARD || prefs.clipboard.historyHideOnNextTextField.get()) {
-                            ImeUiMode.TEXT
-                        } else {
-                            state.flags.imeUiMode
-                        }
-                    )
+                    .withImeUiMode(restoredUiMode)
                     .withActionsOverflowVisible(false)
                     .withActionsEditorVisible(false)
                     .withInputShiftState(
                         when {
-                            rememberCapsLockState -> InputShiftState.CAPS_LOCK
+                            preserveCapsLock -> InputShiftState.CAPS_LOCK
                             else -> InputShiftState.UNSHIFTED
                         }
                     )
@@ -295,6 +341,40 @@ class ImeController(
             )
             resetContent(initialSelection, initialSurrounding)
             expectedContentQueue.clear()
+            restoreRecoveredDraft(ic, info, recoveredSession)
+            sessionCoordinator?.let { session ->
+                recordSessionState(session, activeSubtypeFlow.value, state)
+                session.armPersistence()
+            }
+        }
+
+        private fun restoreRecoveredDraft(
+            icReference: WeakReference<InputConnection>,
+            info: FlorisEditorInfo,
+            recovery: KeyboardSessionSnapshot?,
+        ) {
+            val draft = recovery?.composingDraft ?: return
+            if (draft.text.isEmpty()) return
+            if (!SessionRecoveryPolicy.belongsToEditor(draft, info.packageName, info.fieldId)) return
+            val inputConnection = icReference.get() ?: return
+
+            // The target editor may have retained the composing span when the IME process died.
+            // In that case do not insert the same text a second time; just resynchronize K3.
+            val probeLength = (draft.text.length + 64)
+                .coerceAtMost(KeyboardSessionSnapshot.MAX_DRAFT_LENGTH + 64)
+            val textBeforeCursor = inputConnection.getTextBeforeCursor(probeLength, 0)?.toString().orEmpty()
+            if (SessionRecoveryPolicy.isDraftRetainedByEditor(draft.text, textBeforeCursor)) {
+                val surrounding = state.editor.getSurroundingText(
+                    charsBefore = (draft.text.length + 64).coerceAtMost(500),
+                    charsAfter = 64,
+                )
+                resetContent(state.content.selection, surrounding)
+                return
+            }
+
+            // Route the recovered text through the normal K3 emission path so transforms,
+            // composition ranges, cursor state, and InputConnection batch updates stay consistent.
+            emitText(draft.text.asK3String())
         }
 
         fun handleUpdateSelection(newSelection: K3TextRange) {

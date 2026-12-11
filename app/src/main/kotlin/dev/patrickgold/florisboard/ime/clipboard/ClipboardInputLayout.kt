@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +94,7 @@ import dev.patrickgold.florisboard.ime.keyboard3.ImeActions
 import dev.patrickgold.florisboard.ime.keyboard3.LocalImeController
 import dev.patrickgold.florisboard.ime.keyboard3.interaction.LocalInteractionController
 import dev.patrickgold.florisboard.ime.keyboard3.interaction.showShortToast
+import dev.patrickgold.florisboard.ime.session.ClipboardPanelState
 import dev.patrickgold.florisboard.ime.keyboard3.ui.ImeKeyButton
 import dev.patrickgold.florisboard.ime.smartbar.AnimationDuration
 import dev.patrickgold.florisboard.ime.smartbar.VerticalEnterTransition
@@ -102,8 +104,12 @@ import dev.patrickgold.florisboard.ime.theme.ImeUiAttrs
 import dev.patrickgold.florisboard.lib.observeAsTransformingState
 import dev.patrickgold.florisboard.lib.util.NetworkUtils
 import dev.patrickgold.jetpref.datastore.model.collectAsState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.florisboard.lib.android.AndroidKeyguardManager
 import org.florisboard.lib.android.systemService
 import org.florisboard.lib.compose.LocalLocalizedDateTimeFormatter
@@ -127,10 +133,12 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private val ItemWidth = 200.dp
 private val DialogWidth = 240.dp
+private const val PANEL_STATE_PERSIST_DEBOUNCE_MS = 150L
 
 const val CLIPBOARD_HISTORY_NUM_GRID_COLUMNS_AUTO: Int = 0
 
 @Composable
+@OptIn(FlowPreview::class)
 fun ClipboardInputLayout(
     modifier: Modifier = Modifier,
 ) {
@@ -141,14 +149,28 @@ fun ClipboardInputLayout(
     val imeController = LocalImeController.current
     val interactionController = LocalInteractionController.current
     val androidKeyguardManager = remember { context.systemService(AndroidKeyguardManager::class) }
+    val sessionCoordinator = imeController.sessionCoordinator
+    val restoredPanelState = remember(sessionCoordinator) {
+        sessionCoordinator?.clipboardPanelState?.value ?: ClipboardPanelState()
+    }
 
     val deviceLocked = androidKeyguardManager.let { it.isDeviceLocked || it.isKeyguardLocked }
     val historyEnabled by prefs.clipboard.historyEnabled.collectAsState()
     val historyShowSensitiveEnabled by prefs.clipboard.historyShowSensitiveEnabled.collectAsState()
 
-    var isFilterRowShown by remember { mutableStateOf(false) }
-    var isSensitiveRevealed by remember { mutableStateOf(false) }
-    val activeFilterTypes = remember { mutableStateSetOf<ItemType>() }
+    var isFilterRowShown by remember(restoredPanelState) {
+        mutableStateOf(restoredPanelState.filterRowExpanded)
+    }
+    var isSensitiveRevealed by remember(restoredPanelState) {
+        mutableStateOf(restoredPanelState.sensitiveContentRevealed)
+    }
+    val activeFilterTypes = remember(restoredPanelState) {
+        mutableStateSetOf<ItemType>().apply {
+            restoredPanelState.filterTypes.mapNotNull { filterName ->
+                runCatching { ItemType.valueOf(filterName) }.getOrNull()
+            }.forEach { add(it) }
+        }
+    }
 
     val unfilteredHistory by clipboardManager.historyFlow.collectAsState()
     val hasSensitiveItems = unfilteredHistory.all.any { it.isSensitive }
@@ -162,9 +184,13 @@ fun ClipboardInputLayout(
         }
     }
 
-    val gridState = rememberLazyStaggeredGridState()
+    val gridState = rememberLazyStaggeredGridState(
+        initialFirstVisibleItemIndex = restoredPanelState.firstVisibleItemIndex,
+        initialFirstVisibleItemScrollOffset = restoredPanelState.firstVisibleItemScrollOffsetPx,
+    )
     var popupItem by remember(filteredHistory) { mutableStateOf<ClipboardItem?>(null) }
     var showClearAllHistory by remember { mutableStateOf(false) }
+    var hasCompletedInitialFilterRestore by remember { mutableStateOf(false) }
 
     fun isPopupSurfaceActive() = popupItem != null || showClearAllHistory
 
@@ -182,7 +208,30 @@ fun ClipboardInputLayout(
     }
 
     LaunchedEffect(activeFilterTypes.toSet()) {
-        gridState.scrollToItem(0)
+        if (hasCompletedInitialFilterRestore) {
+            gridState.scrollToItem(0)
+        } else {
+            hasCompletedInitialFilterRestore = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            ClipboardPanelState(
+                visible = true,
+                filterTypes = activeFilterTypes.mapTo(linkedSetOf()) { it.name },
+                filterRowExpanded = isFilterRowShown,
+                sensitiveContentRevealed = isSensitiveRevealed,
+                firstVisibleItemIndex = gridState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffsetPx = gridState.firstVisibleItemScrollOffset,
+            )
+        }
+            .debounce(PANEL_STATE_PERSIST_DEBOUNCE_MS)
+            .collect { panelState ->
+                withContext(Dispatchers.IO) {
+                    sessionCoordinator?.updateClipboardPanel(panelState)
+                }
+            }
     }
 
     @Composable

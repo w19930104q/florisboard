@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "savedAtEpochMs": 1797027600000,
+  "activeSubtypeId": 80200001,
+  "activeLanguageTag": "zh-CN",
+  "shiftState": "CAPS_LOCK",
+  "touchLayerId": "caps",
+  "uiMode": "CLIPBOARD",
+  "clipboardPanel": {
+    "visible": true,
+    "filterTypes": ["TEXT", "IMAGE"],
+    "filterRowExpanded": true,
+    "sensitiveContentRevealed": false,
+    "firstVisibleItemIndex": 17,
+    "firstVisibleItemScrollOffsetPx": 123
+  },
+  "composingDraft": {
+    "text": "你好，世界",
+    "cursorOffset": 5,
+    "packageName": "com.example.chat",
+    "fieldId": 1001,
+    "compositionStart": 42,
+    "compositionEnd": 47,
+    "savedAtEpochMs": 1797027599900
+  }
+}

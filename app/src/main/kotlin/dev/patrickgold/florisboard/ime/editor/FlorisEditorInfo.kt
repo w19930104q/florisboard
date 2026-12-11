@@ -35,6 +35,9 @@ class FlorisEditorInfo private constructor(val base: EditorInfo) {
     val packageName: String?
         get() = base.packageName
 
+    val fieldId: Int
+        get() = base.fieldId
+
     val initialSelection: K3TextRange
         get() = if (base.initialSelStart >= 0 && base.initialSelEnd >= 0) {
             K3TextRange(base.initialSelStart, base.initialSelEnd)

@@ -18,6 +18,8 @@ package dev.patrickgold.florisboard.ime.core
 
 import android.content.Context
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
+import dev.patrickgold.florisboard.ime.session.KeyboardSessionSnapshot
+import dev.patrickgold.florisboard.ime.session.SessionRecoveryPolicy
 import dev.patrickgold.florisboard.lib.devtools.flogDebug
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import org.florisboard.lib.kotlin.collectLatestIn
+import java.util.concurrent.atomic.AtomicBoolean
 
 val SubtypeJsonConfig = Json {
     encodeDefaults = true
@@ -53,6 +56,11 @@ class SubtypeManager(context: Context) {
         get() = activeSubtypeFlow.value
         private set(v) { activeSubtypeFlow.value = v }
 
+    @Volatile
+    private var pendingRestoredSubtypeId: Long? = null
+    private var pendingRestoredLanguageTag: String? = null
+    private val sessionRestoreApplied = AtomicBoolean(false)
+
     init {
         prefs.localization.subtypes.asFlow().collectLatestIn(scope) { listRaw ->
             flogDebug { listRaw }
@@ -79,12 +87,44 @@ class SubtypeManager(context: Context) {
      *  could be determined.
      */
     private fun evaluateActiveSubtype(list: List<Subtype>) = scope.launch {
-        val activeSubtypeId = prefs.localization.activeSubtypeId.get()
-        val subtype = list.find { it.id == activeSubtypeId } ?: list.firstOrNull() ?: Subtype.DEFAULT
-        if (subtype.id != activeSubtypeId) {
+        if (list.isEmpty()) {
+            // The subtype preference has not been loaded yet. Wait for the flow emission and
+            // avoid overwriting a valid persisted active subtype id with the built-in default.
+            return@launch
+        }
+        val restoredId = pendingRestoredSubtypeId
+        val restoredLanguageTag = pendingRestoredLanguageTag
+        val persistedActiveSubtypeId = prefs.localization.activeSubtypeId.get()
+        val subtype = SessionRecoveryPolicy.selectSubtype(
+            subtypes = list,
+            restoredSubtypeId = restoredId,
+            restoredLanguageTag = restoredLanguageTag,
+            persistedActiveSubtypeId = persistedActiveSubtypeId,
+        )
+            ?: Subtype.DEFAULT
+        if (subtype.id != persistedActiveSubtypeId) {
             prefs.localization.activeSubtypeId.set(subtype.id)
         }
         activeSubtype = subtype
+        if (list.any { it.id == subtype.id }) {
+            pendingRestoredSubtypeId = null
+            pendingRestoredLanguageTag = null
+        }
+    }
+
+    /**
+     * Restores the active language selected before the previous IME process was reclaimed.
+     * The session snapshot is applied immediately when the subtype list is already loaded;
+     * otherwise it is remembered until the preference collection delivers the list.
+     */
+    fun restoreSessionSubtype(snapshot: KeyboardSessionSnapshot?) {
+        val restoredId = snapshot?.activeSubtypeId?.takeIf { it != Subtype.DEFAULT.id }
+        val restoredLanguageTag = snapshot?.activeLanguageTag
+        if (restoredId == null && restoredLanguageTag == null) return
+        if (!sessionRestoreApplied.compareAndSet(false, true)) return
+        pendingRestoredSubtypeId = restoredId
+        pendingRestoredLanguageTag = restoredLanguageTag
+        evaluateActiveSubtype(subtypes)
     }
 
     /**

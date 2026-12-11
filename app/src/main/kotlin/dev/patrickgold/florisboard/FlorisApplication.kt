@@ -38,6 +38,8 @@ import dev.patrickgold.florisboard.ime.io.AndroidStorageController
 import dev.patrickgold.florisboard.ime.keyboard3.ImeController
 import dev.patrickgold.florisboard.ime.media.emoji.FlorisEmojiCompat
 import dev.patrickgold.florisboard.ime.nlp.NlpManager
+import dev.patrickgold.florisboard.ime.session.KeyboardSessionCoordinator
+import dev.patrickgold.florisboard.ime.session.KeyboardSessionSnapshotStore
 import dev.patrickgold.florisboard.ime.text.gestures.GlideTypingManager
 import dev.patrickgold.florisboard.ime.theme.SystemThemeMode
 import dev.patrickgold.florisboard.ime.theme.ThemeController
@@ -54,6 +56,7 @@ import kotlinx.coroutines.launch
 import org.florisboard.lib.kotlin.io.deleteContentsRecursively
 import org.florisboard.lib.kotlin.tryOrNull
 import org.florisboard.libnative.dummyAdd
+import java.io.File
 import java.lang.ref.WeakReference
 
 /**
@@ -89,6 +92,13 @@ class FlorisApplication : Application() {
     val glideTypingManager = lazy { GlideTypingManager(this) }
     val nlpManager = lazy { NlpManager(this) }
     val subtypeManager = lazy { SubtypeManager(this) }
+    val sessionCoordinator: KeyboardSessionCoordinator by lazy {
+        KeyboardSessionCoordinator(
+            KeyboardSessionSnapshotStore(
+                File(filesDir, KeyboardSessionSnapshotStore.DEFAULT_FILE_NAME),
+            ),
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -106,7 +116,12 @@ class FlorisApplication : Application() {
 
             storageController = AndroidStorageController(this)
             extensionController = ExtensionController(storageController)
-            imeController = ImeController(storageController, clipboardManager.value)
+            imeController = ImeController(
+                storageController = storageController,
+                clipboardManager = clipboardManager.value,
+                sessionCoordinator = sessionCoordinator,
+                activeSubtypeFlow = subtypeManager.value.activeSubtypeFlow,
+            )
             themeController = ThemeController(
                 storageController,
                 extensionController,
